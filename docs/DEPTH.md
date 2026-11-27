@@ -11,7 +11,7 @@
 | M3 返修样本 | 拆分可见、验证与不可使用的工单 | 运行证据第 3 段 | `src/warrantycost/repair_cohorts/contracts.py` `src/warrantycost/repair_cohorts/analysis.py` `src/warrantycost/repair_cohorts/service.py` | `tests/test_repair_cohorts.py` |
 | M4 成本拟合 | 按产品系列拟合成本和换件无效概率 | 运行证据第 4 段 | `src/warrantycost/claim_cost_model/contracts.py` `src/warrantycost/claim_cost_model/analysis.py` `src/warrantycost/claim_cost_model/service.py` | `tests/test_claim_cost_model.py` |
 | M5 配件授权 | 按拆检费、预期浪费和实际库存批准 | 运行证据第 5 段 | `src/warrantycost/parts_authorization/contracts.py` `src/warrantycost/parts_authorization/analysis.py` `src/warrantycost/parts_authorization/service.py` | `tests/test_parts_authorization.py` |
-| M6 维修结算 | 核对结算组成与不可重复消费的授权额度 | 运行证据第 6 段 | `src/warrantycost/service_balance/contracts.py` `src/warrantycost/service_balance/analysis.py` `src/warrantycost/service_balance/service.py` | `tests/test_service_balance.py` |
+| M6 维修结算 | 核对结算组成与不可重复消费的授权额度，并给待付单留款 | 运行证据第 6 段 | `src/warrantycost/service_balance/contracts.py` `src/warrantycost/service_balance/analysis.py` `src/warrantycost/service_balance/valuation.py` `src/warrantycost/service_balance/reserve.py` `src/warrantycost/service_balance/service.py` | `tests/test_service_balance.py` `tests/test_accrual_statements.py` `tests/test_reserve_accruals.py` |
 
 ## 陷阱登记
 
@@ -25,3 +25,8 @@
 | TRAP-43 | 回放没有换件失败案例 | 召回率误显示为满分或崩溃 | 显式返回未知召回 | `src/warrantycost/claim_cost_model/analysis.py` | `tests/test_claim_cost_model.py::test_no_positive_repairs_reports_unknown_recall` |
 | TRAP-44 | 未见过工况恰好给低返修风险 | 无保护地批准更换 | 按训练统计量给分布外门槛 | `src/warrantycost/parts_authorization/analysis.py` | `tests/test_parts_authorization.py::test_high_confidence_outlier_is_never_automatically_approved` |
 | TRAP-53 | 把稀有工况放进评估批次 | 同单得到随同批其他单变化的打分 | 按固定模型逐条执行 | `src/warrantycost/claim_cost_model/analysis.py` | `tests/test_claim_cost_model.py::test_prediction_not_affected_by_other_service_case` |
+| TRAP-55 | 部分账单先入账 | 等结清才留款会错过当班预算 | 按预测减已核准留差额 | `src/warrantycost/service_balance/reserve.py` | `tests/test_reserve_accruals.py::test_partial_booking_reserves_only_unbooked_remainder` |
+| TRAP-56 | 核准款超出本单预测 | 用余额冲减别单导致漏留 | 只抵本单，差额下限为零 | `src/warrantycost/service_balance/reserve.py` | `tests/test_reserve_accruals.py::test_each_claim_reserves_independently_and_never_credits_others` |
+| TRAP-57 | 缺少留出样本或分布外工况 | 未知负债被显示成零元或直接放行 | 转待核并保留已知暂挂 | `src/warrantycost/service_balance/reserve.py` | `tests/test_reserve_accruals.py::test_missing_holdout_sample_turns_pending_never_zero` |
+| TRAP-58 | 完工记录晚到 | 入档前提前撤下预测 | 以实际入档日为撤预测门槛 | `src/warrantycost/service_balance/reserve.py` | `tests/test_reserve_accruals.py::test_runtime_late_completion_keeps_reserve_until_filed` |
+| TRAP-59 | 已完工但仍有暂挂或未对账 | 误判成结清而停款 | 对账无暂挂才撤预测 | `src/warrantycost/service_balance/reserve.py` | `tests/test_reserve_accruals.py::test_completion_only_withdraws_forecast_when_no_hold_remains` |

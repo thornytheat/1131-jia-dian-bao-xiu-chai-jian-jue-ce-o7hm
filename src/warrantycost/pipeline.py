@@ -70,7 +70,7 @@ def run(capacity: int | None = None) -> dict:
     allowance=rules["global_cap"] if capacity is None else capacity
     if not 1<=allowance<=100:
         raise ValueError("AUTHORIZATION_CAPACITY_OUT_OF_RANGE")
-    forms, catalogue, repair, invoices, warehouse=[receipt_file(name) for name in ("warranty_forms.ndjson","parts_compatibility.ndjson","completed_repair_costs.ndjson","service_invoices.ndjson","warehouse_postings.ndjson")]
+    forms, catalogue, repair, invoices, warehouse, notices=[receipt_file(name) for name in ("warranty_forms.ndjson","parts_compatibility.ndjson","completed_repair_costs.ndjson","service_invoices.ndjson","warehouse_postings.ndjson","completion_notices.ndjson")]
     input_rows=intake.inspect(forms[0]); model_rows=mapping.inspect(catalogue[0]); samples=history.inspect(repair[0]); sales=payments.inspect(invoices[0])
     accepted,stale=intake.audit_claims(input_rows.records,rules["day"],rules["term_months"])
     active, catalogue_issues=mapping.catalogue(model_rows.records,rules["day"])
@@ -79,6 +79,7 @@ def run(capacity: int | None = None) -> dict:
     request_docs=[]
     scores=[]
     decode=[]
+    forecasts={}
     for form in accepted:
         variant=mapping.mapped_model(form.appliance,active)
         if not variant or variant["family"] not in fitted:
@@ -92,6 +93,7 @@ def run(capacity: int | None = None) -> dict:
         adjusted=max(0.0,cost+validation["residual_median"])
         raw_risk=p
         p=model.calibrated_risk(blocks,p)
+        forecasts[form.claim]=dict(projected=round(adjusted),distance=distance,support=validation["support"])
         scores.append(dict(原始风险=round(raw_risk,3),保修单=form.claim,历史组=variant["family"],自变量距离=round(distance,3),预测元=round(adjusted/100,2),原估计元=round(cost/100,2),返修风险=round(p,3)))
         decode.append(dict(保修单=form.claim,**variant))
         request_docs.append(dict(claim=form.claim,appliance=form.appliance,code=variant["master"],part=variant["part"],units=variant["part_units"],
@@ -106,15 +108,19 @@ def run(capacity: int | None = None) -> dict:
     reconciliation=payments.totals(statements)
     accrual=payments.aggregate_lines(decisions, sales.records, statements, {row.claim:row.seller for row in accepted})
     vendor_balances=payments.payee_report(accrual)
+    completions, completion_issues=payments.visible_completions(notices[0],decision_day=rules["day"])
+    reserve_lines=payments.plan_reserves([(row.claim,row.seller) for row in accepted],forecasts,statements,completions,distance_limit=rules["radius"])
+    reserves=payments.reserve_totals(reserve_lines)
     threshold_evidence=[]
     fitted_review=[]
     for family,(_,metrics,blocks,audit,options) in fitted.items():
         fitted_review.append(dict(产品组=family,**metrics,**audit))
         fitted_review.extend(dict(产品组=family,**block.evidence()) for block in blocks)
         threshold_evidence.extend(dict(产品组=family,**row) for row in options)
-    proof=payments.case_signature(statements,{**rules,"cap":allowance},[item[1] for item in (forms,catalogue,repair,invoices,warehouse)])
+    proof=payments.case_signature(statements,{**rules,"cap":allowance},[item[1] for item in (forms,catalogue,repair,invoices,warehouse,notices)])
     return {"metrics":{"已预留备件":sum(reserved.values()),"先拆检工单":sum(item["reason"]=="需要先拆检" for item in decisions),
-                       "待查结算行":reconciliation["exceptions"],"通过结算金额（元）":reconciliation["cleared"]/100},
+                       "待查结算行":reconciliation["exceptions"],"通过结算金额（元）":reconciliation["cleared"]/100,
+                       "待留款（元）":reserves["reserve_cents"]/100,"待核留款单":reserves["pending"]},
             "columns":{"claim":"保修单","appliance":"报修机型","code":"正规机型","part":"兼容件","parts_reserved":"预留件数",
                        "risk":"无效更换概率","cost_yuan":"估算成本（元）","reason":"处置"},"rows":decisions+pending,
             "series":[dict(label=row["claim"],value=row["cost_yuan"]) for row in sorted(decisions,key=lambda item:item["claim"])],
@@ -123,5 +129,5 @@ def run(capacity: int | None = None) -> dict:
                       section("返修样本",f"训练 {len(closed_samples.training)}，回放 {len(closed_samples.holdout)}，隔离 {len(closed_samples.excluded)}",[dict(系列=family,成功率=value) for family,value in history.event_rates(closed_samples.training).items()]+history.risk_priors(closed_samples.training)+history.age_ranges(closed_samples.training,closed_samples.holdout)),
                       section("成本拟合",f"共对 {len(scores)} 单做盲估计",scores+fitted_review+threshold_evidence),
                       section("配件授权",f"班次预留 {sum(reserved.values())} 件，额度 {allowance} 件",decisions+stock_review+inventory_events+warehouse_issues),
-                      section("维修结算",f"隔离 {reconciliation['exceptions']} 条对账差异",statements+[row.evidence() for row in accrual]+vendor_balances)],"audit_id":proof,
-            "policy_replay":threshold_evidence,"vendor_balances":vendor_balances,"stock_review":stock_review}
+                      section("维修结算",f"隔离 {reconciliation['exceptions']} 条对账差异，待留款 {reserves['reserve_cents']/100:.2f} 元",statements+[row.evidence() for row in accrual]+[row.evidence() for row in reserve_lines]+completion_issues+vendor_balances)],"audit_id":proof,
+            "policy_replay":threshold_evidence,"vendor_balances":vendor_balances,"stock_review":stock_review,"reserve_lines":[row.evidence() for row in reserve_lines]}
